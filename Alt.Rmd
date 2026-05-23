@@ -1,0 +1,312 @@
+---
+title: "Trees"
+output: pdf_document
+date: "2025-11-25"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+```{r}
+library(keras)
+library(dplyr)
+library(tensorflow)
+```
+
+```{r}
+set.seed(8888)
+```
+
+
+```{r}
+library(xgboost)
+train_data_file_path <- "aluminum_coldRoll_train.csv"
+
+train_data <- read.csv(train_data_file_path, stringsAsFactors = TRUE)
+```
+
+```{r}
+new_data <- train_data
+new_data$y_passXtremeDurability <- as.integer(as.character(new_data$y_passXtremeDurability))
+new_data$ratio <- new_data$firstPassRollPressure / new_data$secondPassRollPressure
+x <- model.matrix(y_passXtremeDurability ~ . - ID - ratio + rollTemp:firstPassRollPressure:secondPassRollPressure:alloy + cutTemp:alloy:contourDefNdx + firstPassRollPressure:secondPassRollPressure:clearPassNdx + machineRestart:blockSource + + sqrt(firstPassRollPressure) + sqrt(secondPassRollPressure), data=new_data)[, -1]
+
+y <- new_data$y_passXtremeDurability
+```
+
+```{r}
+test_data <- train_data
+temp_data <- train_data
+test_data$y_passXtremeDurability <- as.integer(as.character(new_data$y_passXtremeDurability))
+temp_data$cutTemp <- factor(test_data$cutTemp,
+                     levels = c("low", "med", "high"),
+                     ordered = TRUE)
+
+temp_data$rollTemp <- factor(test_data$rollTemp,
+                      levels = c("low", "med", "high"),
+                      ordered = TRUE)
+
+# convert to 0,1,2
+test_data$cutTempX  <- as.numeric(temp_data$cutTemp)
+test_data$rollTempX <- as.numeric(temp_data$rollTemp)
+x <- model.matrix(y_passXtremeDurability ~ . - ID - cutTemp - rollTemp +  rollTemp:firstPassRollPressure:secondPassRollPressure:alloy + cutTemp:alloy:contourDefNdx + firstPassRollPressure:secondPassRollPressure:clearPassNdx + machineRestart:blockSource, data=test_data)[, -1]
+
+y <- test_data$y_passXtremeDurability
+```
+
+```{r}
+head(train_data)
+```
+
+```{r}
+test_data$alloy_f <- as.factor(test_data$alloy)
+alloy_index <- as.integer(test_data$alloy_f)
+n_alloy <- length(levels(test_data$alloy_f))
+
+
+x_num <- test_data |> 
+  select(firstPassRollPressure, secondPassRollPressure,
+         cutTempX, rollTempX, clearPassNdx, contourDefNdx) |>
+  as.matrix()
+
+y <- test_data$y_passXtremeDurability
+
+
+# Input for the alloy id (single integer per row)
+input_alloy <- layer_input(shape = 1, dtype = "int32", name = "alloy")
+
+alloy_embed <- input_alloy |>
+  layer_embedding(
+    input_dim   = n_alloy + 1,
+    output_dim  = 3,
+    input_length = 1,
+    name = "alloy_embedding"
+  ) |>
+  layer_flatten()
+
+# Input for the other numeric features
+input_num <- layer_input(shape = ncol(x_num), dtype = "float32", name = "num")
+
+# Concatenate embedding + numeric inputs
+x <- layer_concatenate(list(alloy_embed, input_num)) |>
+  layer_dense(units = 16, activation = "relu") |>
+  layer_dense(units = 8, activation = "relu") |>
+  layer_dense(units = 1, activation = "sigmoid")
+
+model <- keras_model(inputs = list(alloy = input_alloy, num = input_num),
+                     outputs = x)
+
+model |> compile(
+  optimizer = "adam",
+  loss = "binary_crossentropy",
+  metrics = "accuracy"
+)
+
+history <- model %>% fit(
+  x = list(alloy = alloy_index, num = x_num),
+  y = y,
+  batch_size = 32,
+  epochs = 50,
+  validation_split = 0.2,
+  verbose = 1
+)
+
+emb_matrix <- get_layer(model, "alloy_embedding") |>
+  get_weights() %>%
+  .[[1]]
+
+embeddings_alloy <- emb_matrix[2:(n_alloy + 1), ]
+rownames(embeddings_alloy) <- levels(test_data$alloy_f)
+
+embeddings_alloy
+```
+
+```{r}
+alloy_idx <- as.integer(test_data$alloy)
+embed_dim <- ncol(embeddings_alloy)
+
+alloy_embed_expanded <- embeddings_alloy[alloy_idx, ]
+colnames(alloy_embed_expanded) <- paste0("alloy_emb_", 1:embed_dim)
+
+final_data <- cbind(test_data, alloy_embed_expanded)
+```
+
+
+```{r}
+head(final_data)
+```
+
+```{r}
+x <- model.matrix(y_passXtremeDurability ~ . - ID - cutTemp - rollTemp - alloy +  rollTemp:firstPassRollPressure:secondPassRollPressure:alloy_emb_1:alloy_emb_2:alloy_emb_3 + cutTemp:alloy_emb_1:alloy_emb_2:alloy_emb_3:contourDefNdx + firstPassRollPressure:secondPassRollPressure:clearPassNdx + machineRestart:blockSource + blockSource:alloy_emb_2:alloy_emb_3:alloy_emb_1 + alloy_emb_1:alloy_emb_2:alloy_emb_3:alloy + sqrt(firstPassRollPressure) + sqrt(secondPassRollPressure) + alloy_emb_1:alloy_emb_2:alloy_emb_3:topEdgeMicroChipping, data=final_data)[, -1]
+y <- final_data$y_passXtremeDurability
+```
+
+
+0.882852
+
+0.882716
+
+0.883682
+
+0.884043 (513 child weight = 3)
+
+0.884178 (807 )params <- list(
+  booster = "gbtree",
+  objective = "binary:logistic",
+  eval_metric = "auc",
+  eta = 0.05,
+  max_depth = 3,
+  subsample = 0.8,
+  colsample_bytree = 0.8,
+  min_child_weight = 2,
+  lambda = 1,
+  alpha = 0
+)
+
+0.884066 (subsample = 0.6)
+0.884131 (747 subsample = 0.9)
+0.884248(treesubsample = 0.85)
+
+0.884271 (treesubsample = 0.85 = subsample)
+
+0.884314 x <- model.matrix(y_passXtremeDurability ~ . - ID - cutTemp - rollTemp - alloy_f - alloy +  rollTemp:firstPassRollPressure:secondPassRollPressure:alloy_emb_1:alloy_emb_2:alloy_emb_3 + cutTemp:alloy_emb_1:alloy_emb_2:alloy_emb_3:contourDefNdx + firstPassRollPressure:secondPassRollPressure:clearPassNdx + machineRestart:blockSource + alloy_emb_1:alloy_emb_2:alloy_emb_3:alloy, data=final_data)[, -1]
+
+0.8842350 (740)
+
+```{r}
+head(test_data)
+```
+```{r}
+x <- model.matrix(y_passXtremeDurability ~ . - ID - ratio + rollTemp:firstPassRollPressure:secondPassRollPressure:alloy + cutTemp:alloy:contourDefNdx + firstPassRollPressure:secondPassRollPressure:clearPassNdx + machineRestart:blockSource, data=new_data)[, -1]
+```
+
+```{r}
+head(new_data)
+```
+
+
+```{r}
+dtrain <- xgb.DMatrix(data = x, label = y)
+params <- list(
+  booster = "gbtree",
+  objective = "binary:logistic",
+  eval_metric = "auc",
+  eta = 0.05,
+  max_depth = 3,
+  subsample = 0.85,
+  colsample_bytree = 0.85,
+  min_child_weight = 2,
+  lambda = 1,
+  alpha = 0
+)
+```
+```{r}
+colnames(x)
+```
+
+```{r}
+cv_out <- xgb.cv(
+  params = params,
+  data = dtrain,
+  nrounds = 1000,
+  nfold = 5,
+  showsd = TRUE,
+  metrics = "auc",
+  early_stopping_rounds = 50,
+  verbose = TRUE
+)
+
+best_nrounds <- cv_out$best_iteration
+best_nrounds
+```
+Min Child Weight: 4
+Lambda = 1
+  Tree Depth 3
+    sqrt: 0.8839
+    norm: 0.883955
+  
+  Tree Depth 4
+    sqrt: 0.883951
+    norm: 0.883882
+    
+  Tree Depth 5
+    sqrt: 0.0.883676
+    norm: 0.88348
+
+Min Child Weight 2:
+  Lambda = 0
+    norm: 0.883855
+
+  Tree Depth 3
+  Lambda = 1
+    sqrt: 0.884083
+    norm: 0.884011
+  Lambda = 2
+    norm:0.883827
+    sqrt: 0.883997
+
+Min Child Weight 3:
+  Tree Depth 3
+  Lambda = 1
+    sqrt: 0.883932
+    norm: 0.884008 
+
+Min Child Weight 5:
+  Tree Depth 3
+  Lambda = 1
+    sqrt: 0.883958
+    norm: 0.8839
+
+
+```{r}
+xgb_model <- xgb.train(
+  params = params,
+  data = dtrain,
+  nrounds = best_nrounds
+)
+```
+
+```{r}
+test_data <- read.csv("aluminum_coldRoll_testNoY.csv", stringsAsFactors = TRUE)
+temp_data_2 <- test_data
+temp_data_2$cutTemp <- factor(test_data$cutTemp,
+                     levels = c("low", "med", "high"),
+                     ordered = TRUE)
+
+temp_data_2$rollTemp <- factor(test_data$rollTemp,
+                      levels = c("low", "med", "high"),
+                      ordered = TRUE)
+
+# convert to double vals
+test_data$cutTempX  <- as.numeric(temp_data_2$cutTemp)
+test_data$rollTempX <- as.numeric(temp_data_2$rollTemp)
+
+alloy_idx <- as.integer(test_data$alloy)
+embed_dim <- ncol(embeddings_alloy)
+
+alloy_embed_expanded <- embeddings_alloy[alloy_idx, ]
+colnames(alloy_embed_expanded) <- paste0("alloy_emb_", 1:embed_dim)
+
+last_data <- cbind(test_data, alloy_embed_expanded)
+
+```
+
+```{r}
+head(last_data)
+```
+
+```{r}
+X_test <- model.matrix(~ . - ID - cutTemp - rollTemp - alloy +  rollTemp:firstPassRollPressure:secondPassRollPressure:alloy_emb_1:alloy_emb_2:alloy_emb_3 + cutTemp:alloy_emb_1:alloy_emb_2:alloy_emb_3:contourDefNdx + firstPassRollPressure:secondPassRollPressure:clearPassNdx + machineRestart:blockSource + alloy_emb_1:alloy_emb_2:alloy_emb_3:alloy + sqrt(firstPassRollPressure) + sqrt(secondPassRollPressure), data=last_data)[, -1]
+
+dtest <- xgb.DMatrix(data = X_test)
+test_preds <- predict(xgb_model, dtest)
+output <- data.frame(
+  ID = last_data$ID,
+  y_passXtremeDurability = test_preds
+)
+```
+
+```{r}
+head(output)
+write.csv(output, "predictions.csv", row.names = FALSE)
+```

@@ -1,0 +1,84 @@
+---
+title: "Final Project EDA"
+author: "Oscar Su"
+date: "2025-11-23"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+library(tidyverse)
+library(ggplot2)
+```
+
+## dataset import
+```{r}
+# parameters
+train_data_file_path <- "aluminum_coldRoll_train.csv"
+
+# data set import
+train_data <- read.csv(train_data_file_path, stringsAsFactors = TRUE)
+```
+
+## Preprocessing + EDA
+
+```{r}
+# initial exploration
+head(train_data)
+summary(train_data)
+
+# converting index to factor
+train_data$contourDefNdx <- as.factor(train_data$contourDefNdx)
+#train_data$y_passXtremeDurability <- as.factor(train_data$y_passXtremeDurability)
+
+summary(train_data)
+attach(train_data)
+
+# visualizing distributions by class
+ggplot(train_data, aes(x = firstPassRollPressure, 
+                       fill = factor(y_passXtremeDurability))) +
+  ggtitle("Distribution of First Pass Roll Pressure by Class") +
+  geom_density(alpha = 0.4) +
+  labs(fill = "Class") +
+  theme_minimal() # --> looks quite different
+
+ggplot(train_data, aes(x = secondPassRollPressure, 
+                       fill = factor(y_passXtremeDurability))) +
+  ggtitle("Distribution of Second Pass Roll Pressure by Class") +
+  geom_density(alpha = 0.4) +
+  labs(fill = "Class") +
+  theme_minimal() # --> looks quite similar
+
+ggplot(train_data, aes(x = clearPassNdx, 
+                       fill = factor(y_passXtremeDurability))) +
+  ggtitle("Distribution of Clear Pass Index by Class") +
+  geom_density(alpha = 0.4) +
+  labs(fill = "Class") +
+  theme_minimal() # --> very similar
+
+ggplot(train_data, aes(x = secondPassRollPressure, 
+                       fill = factor(y_passXtremeDurability))) +
+  ggtitle("Distribution of Second Pass Roll Pressure by Class") +
+  geom_density(alpha = 0.4) +
+  labs(fill = "Class") +
+  theme_minimal() # --> looks quite similar
+
+train_data %>%
+  pivot_longer(
+    cols = where(is.factor) & !matches("y_passXtremeDurability"),
+    names_to = "variable",
+    values_to = "value"
+  ) %>%
+  group_by(variable, y_passXtremeDurability, value) %>%
+  summarise(n = n(), .groups = "drop") %>%
+  group_by(variable, y_passXtremeDurability) %>%
+  mutate(prop = n / sum(n)) %>%
+  ggplot(aes(x = value,
+             y = prop,
+             fill = factor(y_passXtremeDurability))) +
+  geom_col(position = "dodge") +
+  facet_wrap(~ variable, scales = "free_x") +
+  scale_y_continuous(labels = scales::percent_format()) +
+  labs(y = "Proportion", fill = "Class") +
+  theme_minimal() # --> some variables seem to have difference but most don't
+```

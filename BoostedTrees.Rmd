@@ -1,0 +1,139 @@
+---
+title: "Trees"
+output: pdf_document
+date: "2025-11-25"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r}
+library(xgboost)
+library(data.table)
+# parameters
+train_data_file_path <- "aluminum_coldRoll_train.csv"
+
+# data set import
+train_data <- read.csv(train_data_file_path, stringsAsFactors = TRUE)
+```
+
+```{r}
+new_data <- train_data
+new_data$y_passXtremeDurability <- as.integer(as.character(new_data$y_passXtremeDurability))
+new_data$cutTempNum <- as.integer(factor(new_data$cutTemp, levels=c("low", "med", "high"), ordered = TRUE))
+new_data$rollTempNum <- as.integer(factor(new_data$rollTemp, levels=c("low", "med", "high"), ordered = TRUE))
+new_data$ratio <- new_data$firstPassRollPressure / new_data$secondPassRollPressure
+#x <- model.matrix(y_passXtremeDurability ~ . - ID - ratio - cutTemp - rollTemp, data=new_data)[, -1]
+x <- model.matrix(y_passXtremeDurability ~ . - ID - ratio - cutTemp - rollTemp + firstPassRollPressure:secondPassRollPressure + rollTempNum:cutTempNum + alloy:blockSource + machineRestart:blockSource + topEdgeMicroChipping:machineRestart, data=new_data)[, -1]
+
+
+y <- new_data$y_passXtremeDurability
+colnames(x)
+```
+
+```{r}
+head(new_data)
+```
+
+```{r}
+boxplot(firstPassRollPressure ~ y_passXtremeDurability, data=new_data)
+boxplot(secondPassRollPressure ~ y_passXtremeDurability, data=new_data)
+boxplot(firstPassRollPressure ~ machineRestart, data = new_data)
+boxplot(clearPassNdx ~ y_passXtremeDurability, data=new_data)
+table(new_data$rollTemp, new_data$alloy)
+table(new_data$cutTemp, new_data$alloy)
+table(new_data$topEdgeMicroChipping, new_data$rollTemp)
+```
+
+
+```{r}
+dtrain <- xgb.DMatrix(data = x, label = y)
+param_base <- list(
+  objective = "binary:logistic",
+  eval_metric = "logloss",
+  booster = "gbtree"
+)
+grid <- expand.grid(
+  eta = 0.05,
+  max_depth = 3,
+  #max_depth = c(3, 5),
+  min_child_weight = 3,
+  #min_child_weight = c(1, 3),
+  subsample = 0.8,
+  #subsample = c(0.6, 0.8, 1.0),
+  colsample_bytree = 0.8,
+  #colsample_bytree = c(0.6, 0.8, 1.0),
+  #lambda = c(1, 5, 10)
+  lambda = 2,
+  alpha = c(1, 5, 10)
+)
+```
+
+```{r}
+results <- list()
+i <- 1
+set.seed(10927)
+
+for (r in seq_len(nrow(grid))){
+  params <- modifyList(param_base, as.list(grid[r, ]))
+  params$nthread <- parallel::detectCores()
+  cat("Running CV for: ",
+    paste(names(grid), "=", as.character(grid[r, ]), collapse = ", "),
+    "\n")
+  cv_out <- xgb.cv(
+    params = params,
+    data = dtrain,
+    nrounds = 10000,
+    nfold = 5,
+    showsd = TRUE,
+    metrics = "logloss",
+    early_stopping_rounds = 50,
+    verbose = TRUE,
+    print_every_n = 50
+  )
+  
+  best_iter <- cv_out$best_iteration
+  best_score <- cv_out$evaluation_log$test_logloss_mean[[best_iter]]
+  results[[i]] <- c(grid[r, ], best_iter = best_iter, cv_score = best_score)
+  i <- i + 1
+}
+
+res_df <- rbindlist(lapply(results, as.data.frame))
+res_df[order(cv_score)][1:10, ]
+```
+
+```{r}
+best <- res_df[which.min(res_df$cv_score), ]
+final_params <- modifyList(param_base, as.list(best[, c("eta", "max_depth", "min_child_weight", "subsample", "colsample_bytree", "lambda")]))
+xgb_model <- xgb.train(
+  params = final_params,
+  data = dtrain,
+  nrounds = best$best_iter
+)
+```
+
+```{r}
+test_data <- read.csv("aluminum_coldRoll_testNoY.csv", stringsAsFactors = TRUE)
+```
+
+```{r}
+test_data$ratio <- test_data$firstPassRollPressure / test_data$secondPassRollPressure
+test_data$cutTempNum <- as.integer(factor(test_data$cutTemp, levels=c("low", "med", "high")))
+test_data$rollTempNum <- as.integer(factor(test_data$rollTemp, levels=c("low", "med", "high")))
+X_test <- model.matrix(~ . - ID - ratio - cutTemp - rollTemp + rollTempNum:firstPassRollPressure:secondPassRollPressure:alloy + cutTempNum:alloy:contourDefNdx + firstPassRollPressure:secondPassRollPressure:clearPassNdx + machineRestart:blockSource, data=test_data)[, -1]
+
+#X_test <- model.matrix(~ . - ID, data=test_data)[, -1]
+
+dtest <- xgb.DMatrix(data = X_test)
+test_preds <- predict(xgb_model, dtest)
+output <- data.frame(
+  ID = test_data$ID,
+  y_passXtremeDurability = test_preds
+)
+```
+
+```{r}
+head(output)
+write.csv(output, "predictions.csv", row.names = FALSE)
+```
